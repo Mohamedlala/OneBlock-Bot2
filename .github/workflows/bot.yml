@@ -1,0 +1,330 @@
+name: Minecraft AFK Bot
+
+on:
+  workflow_dispatch:
+    inputs:
+      loader:
+        description: "النوع"
+        required: true
+        default: "forge"
+        type: choice
+        options: [forge, fabric, vanilla]
+      work_minutes:
+        description: "دقايق جوه السيرفر (0 = من غير مؤقت)"
+        required: true
+        default: "335"
+      rest_minutes:
+        description: "دقايق الاستراحة"
+        required: true
+        default: "10"
+      msg_join:
+        description: "رسالة الدخول"
+        required: false
+        default: "البوت اتصل بالسيرفر يسطا و دخل بنجاح✅ <@1255194388225724529>"
+      msg_server:
+        description: "رسالة السيرفر وقف"
+        required: false
+        default: "<@1255194388225724529> يسطاااا!!! ⚠️ الحق البوت خرج بسبب ان السيرفر وقف و بيحاول يرجع يدخل!"
+      msg_kick:
+        description: "رسالة خروج البوت"
+        required: false
+        default: "<@1255194388225724529> يسطاااا!!! ⚠️ الحق البوت خرج و بيحاول يرجع يدخل!"
+      msg_rest:
+        description: "رسالة الاستراحة"
+        required: false
+        default: "خلصت الشيفت هشرب شاي و ارجع تاني"
+      msg_stop:
+        description: "رسالة الوقوف او العطل"
+        required: false
+        default: "الحقققققق!! يسطاااااااااااا🚨🚨 البوت انت وقفته او باظ روح اديه قبلة الحياة <@1255194388225724529>"
+      server_ip:
+        description: "IP السيرفر"
+        required: true
+        default: "fa7lblock.mcsh.gg"
+      server_port:
+        description: "البورت"
+        required: true
+        default: "25565"
+      mc_version:
+        description: "إصدار ماين كرافت"
+        required: true
+        default: "1.16.5"
+      bot_name:
+        description: "اسم البوت"
+        required: true
+        default: "Faris_El3asab"
+      mods_url:
+        description: "رابط المودات zip (يتساب زي ما هو في vanilla)"
+        required: false
+        default: "https://files.catbox.moe/grbja7.zip"
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: minecraft-afk-bot
+  cancel-in-progress: false
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      SERVER_IP: ${{ inputs.server_ip }}
+      SERVER_PORT: ${{ inputs.server_port }}
+      MC_VERSION: ${{ inputs.mc_version }}
+      BOT_NAME: ${{ inputs.bot_name }}
+      MODS_URL: ${{ inputs.mods_url }}
+      LOADER: ${{ inputs.loader }}
+      WORK_MINUTES: ${{ inputs.work_minutes }}
+      REST_MINUTES: ${{ inputs.rest_minutes }}
+      MSG_JOIN: ${{ inputs.msg_join }}
+      MSG_SERVER: ${{ inputs.msg_server }}
+      MSG_KICK: ${{ inputs.msg_kick }}
+      MSG_REST: ${{ inputs.msg_rest }}
+      MSG_STOP: ${{ inputs.msg_stop }}
+
+    steps:
+      - name: Setup Environment & Download Mods
+        run: |
+          if ! [[ "$BOT_NAME" =~ ^[A-Za-z0-9_]{1,16}$ ]]; then
+            echo "اسم البوت لازم يكون حروف إنجليزي وأرقام و _ بس، وبحد أقصى 16"
+            exit 1
+          fi
+          # التأكد من المدد: GitHub بيقفل الـ job بعد 6 ساعات
+          if ! [[ "$WORK_MINUTES" =~ ^[0-9]{1,3}$ && "$REST_MINUTES" =~ ^[0-9]{1,3}$ ]]; then
+            echo "المدد لازم تكون ارقام بالدقايق"; exit 1
+          fi
+          WORK=$((10#$WORK_MINUTES)); REST=$((10#$REST_MINUTES))
+          if [ $WORK -eq 0 ]; then WORK=345; REST=0; fi
+          if [ $((WORK + REST)) -gt 345 ]; then
+            echo "مدة الشغل + الاستراحة لازم ماتزيدش عن 345 دقيقة"; exit 1
+          fi
+          echo "WORK_SECONDS=$((WORK * 60))" >> "$GITHUB_ENV"
+          echo "REST_SECONDS=$((REST * 60))" >> "$GITHUB_ENV"
+          sudo apt-get update && sudo apt-get install -y xvfb unzip curl psmisc iproute2 jq
+          pip install --break-system-packages portablemc==5.0.6
+          cat > ~/mc.py <<'EOF'
+          import json, os, socket, struct, sys
+          LOADER, VERSION = os.environ["LOADER"], os.environ["MC_VERSION"]
+          HOST, PORT, NAME = sys.argv[2], int(sys.argv[3]), sys.argv[4]
+          def varint(n):
+              out = b""
+              while True:
+                  b, n = n & 0x7F, n >> 7
+                  out += bytes([b | (0x80 if n else 0)])
+                  if not n:
+                      return out
+          def text(t):
+              return varint(len(t.encode())) + t.encode()
+          def packet(data):
+              return varint(len(data)) + data
+          def read_varint(f):
+              n = 0
+              for i in range(5):
+                  b = f.read(1)[0]
+                  n |= (b & 0x7F) << (7 * i)
+                  if not b & 0x80:
+                      break
+              return n
+          def hello(host, state):
+              return packet(b"\x00" + varint(754) + text(host) + struct.pack(">H", PORT) + varint(state))
+          with socket.create_connection((HOST, PORT), timeout=5) as c:
+              f = c.makefile("rb")
+              if sys.argv[1] == "check":
+                  c.sendall(hello(HOST, 1) + packet(b"\x00"))
+                  read_varint(f); read_varint(f)
+                  info = json.loads(f.read(read_varint(f)))
+                  ready = "forgeData" in info if LOADER == "forge" else VERSION in info.get("version", {}).get("name", "")
+                  sys.exit(0 if ready else 1)
+              c.sendall(hello(HOST + ("\0FML2\0" if LOADER == "forge" else ""), 2) + packet(b"\x00" + text(NAME)))
+              f.read(1)
+          EOF
+          # تحميل مكتبات Forge من مصادر بديلة لو موقع Forge رجع 404
+          if [ "$LOADER" = "forge" ]; then
+          for LIB in org/ow2/asm/asm/9.6/asm-9.6.jar org/ow2/asm/asm-commons/9.6/asm-commons-9.6.jar net/minecraftforge/eventbus/4.0.0/eventbus-4.0.0.jar org/apache/maven/maven-artifact/3.6.3/maven-artifact-3.6.3.jar org/spongepowered/mixin/0.8.4/mixin-0.8.4.jar; do
+            DEST="$HOME/.minecraft/libraries/$LIB"
+            mkdir -p "$(dirname "$DEST")"
+            for REPO in https://maven.creeperhost.net https://repo1.maven.org/maven2 https://repo.spongepowered.org/repository/maven-public https://maven.minecraftforge.net; do
+              if curl -f -s -L --retry 2 -o "$DEST" "$REPO/$LIB"; then
+                echo "OK: $LIB from $REPO"
+                break
+              fi
+              rm -f "$DEST"
+            done
+            [ -f "$DEST" ] || echo "MISSING: $LIB"
+          done
+          fi
+          if [ "$LOADER" != "vanilla" ] && [ -n "$MODS_URL" ]; then
+            mkdir -p ~/.minecraft/mods
+            curl -f -L --retry 3 --retry-delay 5 -o mods.zip "$MODS_URL"
+            unzip -o mods.zip -d ~/.minecraft/mods
+            rm -f mods.zip
+            if [ -d ~/.minecraft/mods/mods ]; then
+              mv ~/.minecraft/mods/mods/* ~/.minecraft/mods/ && rm -rf ~/.minecraft/mods/mods
+            fi
+          fi
+
+      - name: Stay AFK & Monitor Server
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: |
+          send_discord() {
+            if [ -n "$WEBHOOK" ]; then
+              curl -s -H "Content-Type: application/json" -X POST -d "$(jq -n --arg c "$1" '{content: $c}')" "$WEBHOOK" || true
+            fi
+          }
+
+          TARGET_DURATION=$WORK_SECONDS
+          case "$LOADER" in
+            vanilla) TARGET_VERSION="$MC_VERSION" ;;
+            *) TARGET_VERSION="$LOADER:$MC_VERSION" ;;
+          esac
+          NOTIFIED=0
+
+          # يستنى لحد ما السيرفر يبقى جاهز (بحد أقصى 3 دقايق)
+          wait_server() {
+            local start=$SECONDS last_wake=-30
+            until python3 ~/mc.py check "$SERVER_IP" "$SERVER_PORT" "$BOT_NAME" 2>/dev/null; do
+              if [ $((SECONDS - start)) -ge 180 ]; then
+                echo "Server not ready after 3 minutes, trying the game anyway"
+                return 0
+              fi
+              if [ $((SECONDS - last_wake)) -ge 30 ]; then
+                echo "Waiting for server..."
+                python3 ~/mc.py wake "$SERVER_IP" "$SERVER_PORT" "$BOT_NAME" 2>/dev/null || true
+                last_wake=$SECONDS
+              fi
+              sleep 5
+            done
+            echo "Server is ready!"
+          }
+
+          while [ $SECONDS -lt $TARGET_DURATION ]; do
+            echo "Launching bot and connecting to server..."
+            pkill -9 -f "xvfb-run|Xvfb|java" 2>/dev/null || true
+            rm -f bot.log
+            wait_server
+            
+            REMAINING=$((TARGET_DURATION - SECONDS))
+            [ $REMAINING -le 0 ] && break
+
+            timeout $REMAINING xvfb-run -a portablemc start -u "$BOT_NAME" --jvm-arg=-Xms1G,-Xmx3G --join-server "$SERVER_IP" --join-server-port "$SERVER_PORT" "$TARGET_VERSION" > bot.log 2>&1 &
+            BOT_PID=$!
+            
+            JOINED=0
+            DISCONNECT_REASON=""
+            ATTEMPT_START=$SECONDS
+            CONNECT_AT=""
+            
+            while kill -0 $BOT_PID 2>/dev/null; do
+              if [ $JOINED -eq 0 ] && grep -qiE "Loaded .* advancements|Total time to load game and open world" bot.log; then
+                if ! sed -n '/Connecting to /,$p' bot.log | grep -qiE "Disconnected|Failed to connect|Internal Exception|Timed out|mismatched mod"; then
+                  JOINED=1
+                  JOIN_LINE=$(wc -l < bot.log)
+                  echo "Bot joined immediately!"
+                  if [ $NOTIFIED -eq 0 ] && [ -n "$MSG_JOIN" ]; then
+                    send_discord "$MSG_JOIN"
+                    NOTIFIED=1
+                  fi
+                fi
+              fi
+
+              if [ $JOINED -eq 1 ]; then
+                # نتجاهل شات اللاعبين عشان كلمة زي kicked أو offline ما تفصلش البوت
+                AFTER_JOIN=$(tail -n +$((JOIN_LINE + 1)) bot.log | grep -vE "\[CHAT\] <" || true)
+                if ! ss -tn state established | grep -q ":$SERVER_PORT" || echo "$AFTER_JOIN" | grep -qiE "Disconnected|Connection lost|Connection reset|Server closed|Timed out|Internal Exception|Kicked|Lost connection|server went down|offline|shutting down|Stopping the server|Server is restarting|fallback|limbo|Sending you to"; then
+                  if echo "$AFTER_JOIN" | grep -qiE "Server closed|Stopping the server|Server is restarting|shutting down|server went down|offline|fallback|limbo|Sending you to|closed"; then
+                    DISCONNECT_REASON="SERVER"
+                  else
+                    DISCONNECT_REASON="OTHER"
+                  fi
+                  echo "Detected disconnect! Reason: $DISCONNECT_REASON"
+                  kill -9 $BOT_PID 2>/dev/null || true
+                  pkill -9 -f "xvfb-run|Xvfb|java" 2>/dev/null || true
+                  break
+                fi
+              fi
+
+              # لو الاتصال فشل، ما نستناش 3 دقايق
+              if [ $JOINED -eq 0 ] && sed -n '/Connecting to /,$p' bot.log | grep -qiE "Couldn't connect to server|Connection refused"; then
+                echo "Connection failed! Retrying now..."
+                kill -9 $BOT_PID 2>/dev/null || true
+                pkill -9 -f "xvfb-run|Xvfb|java" 2>/dev/null || true
+                break
+              fi
+
+              # لو السيرفر قفل الاتصال من غير رسالة في اللوج، نحاول تاني
+              if [ $JOINED -eq 0 ] && grep -q "Connecting to " bot.log; then
+                [ -n "$CONNECT_AT" ] || CONNECT_AT=$SECONDS
+                if [ $((SECONDS - CONNECT_AT)) -ge 30 ] && ! ss -tn state established | grep -q ":$SERVER_PORT"; then
+                  echo "Server closed the connection before join! Retrying..."
+                  kill -9 $BOT_PID 2>/dev/null || true
+                  pkill -9 -f "xvfb-run|Xvfb|java" 2>/dev/null || true
+                  break
+                fi
+              fi
+
+              if [ $JOINED -eq 0 ] && [ $((SECONDS - ATTEMPT_START)) -ge 420 ]; then
+                echo "Server offline or still booting! Retrying in 5 seconds..."
+                kill -9 $BOT_PID 2>/dev/null || true
+                pkill -9 -f "xvfb-run|Xvfb|java" 2>/dev/null || true
+                break
+              fi
+
+              sleep 1
+            done
+
+            if [ $SECONDS -lt $TARGET_DURATION ]; then
+              if [ $JOINED -eq 1 ]; then
+                NOTIFIED=0
+                echo "Bot disconnected! Notifying and retrying in 5 seconds..."
+                if [ "$DISCONNECT_REASON" == "SERVER" ]; then
+                  send_discord "$MSG_SERVER"
+                else
+                  send_discord "$MSG_KICK"
+                fi
+              else
+                echo "Server still closed... Waiting 5 seconds before next attempt..."
+              fi
+              echo "Attempt ended: joined=$JOINED, after $((SECONDS - ATTEMPT_START)) seconds"
+              tail -n 150 bot.log || true
+              sleep 5
+            fi
+          done
+
+      - name: Rest & Trigger Next Cycle
+        if: success()
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALL_INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          killall -9 java Xvfb 2>/dev/null || true
+          
+          if [ -n "$WEBHOOK" ] && [ -n "$MSG_REST" ]; then
+            curl -s -H "Content-Type: application/json" -X POST -d "$(jq -n --arg c "$MSG_REST" '{content: $c}')" "$WEBHOOK" || true
+          fi
+
+          echo "Resting $REST_SECONDS seconds before next session..."
+          sleep "$REST_SECONDS"
+
+          WORKFLOW_REF="${{ github.workflow_ref }}"
+          WORKFLOW_FILE="${WORKFLOW_REF%@*}"
+          WORKFLOW_FILE="${WORKFLOW_FILE##*/}"
+          curl -f -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/${WORKFLOW_FILE}/dispatches" \
+            -d "$(jq -n --arg ref "${{ github.ref_name }}" --argjson inputs "$ALL_INPUTS" '{ref: $ref, inputs: $inputs}')"
+
+      - name: Notify Failure & Force Clean Stop
+        if: failure() || cancelled()
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: |
+          if [ -n "$WEBHOOK" ] && [ -n "$MSG_STOP" ]; then
+            curl -s -H "Content-Type: application/json" -X POST -d "$(jq -n --arg c "$MSG_STOP" '{content: $c}')" "$WEBHOOK" || true
+          fi
+          killall -9 java Xvfb 2>/dev/null || true

@@ -293,7 +293,7 @@ jobs:
                 echo "Server still closed... Waiting 5 seconds before next attempt..."
               fi
               echo "Attempt ended: joined=$JOINED, after $((SECONDS - ATTEMPT_START)) seconds"
-              tail -n 150 bot.log || true
+              grep -v "\[CHAT\]" bot.log | tail -n 150 || true
               sleep 5
             fi
           done

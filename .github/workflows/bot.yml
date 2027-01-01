@@ -105,6 +105,9 @@ jobs:
           echo "REST_SECONDS=$((REST * 60))" >> "$GITHUB_ENV"
           sudo apt-get update && sudo apt-get install -y xvfb unzip curl psmisc iproute2 jq
           pip install --break-system-packages portablemc==5.0.6
+          # إعدادات رسم خفيفة (من غير إضاءة ناعمة) عشان كراش Tesselating block
+          mkdir -p ~/.minecraft
+          printf '%s\n' version:2586 ao:0 graphicsMode:0 renderDistance:2 > ~/.minecraft/options.txt
           cat > ~/mc.py <<'EOF'
           import json, os, socket, struct, sys
           LOADER, VERSION = os.environ["LOADER"], os.environ["MC_VERSION"]
